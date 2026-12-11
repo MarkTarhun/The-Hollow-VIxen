@@ -1,385 +1,311 @@
 package com.tarhunyara.xysdweller.entity;
 
+import com.tarhunyara.xysdweller.Xysdweller;
 import com.tarhunyara.xysdweller.audio.XysAudio;
-import net.minecraft.block.BlockState;
-import net.minecraft.block.Blocks;
-import net.minecraft.entity.Entity;
-import net.minecraft.entity.EntityPose;
-import net.minecraft.entity.EntityType;
-import net.minecraft.entity.LivingEntity;
-import net.minecraft.entity.ai.goal.SwimGoal;
+import net.minecraft.entity.*;
+import net.minecraft.entity.ai.control.MoveControl;
 import net.minecraft.entity.ai.pathing.EntityNavigation;
 import net.minecraft.entity.attribute.DefaultAttributeContainer;
 import net.minecraft.entity.attribute.EntityAttributes;
 import net.minecraft.entity.damage.DamageSource;
-import net.minecraft.entity.mob.MobEntity;
-import net.minecraft.entity.mob.Monster;
-import net.minecraft.entity.mob.PathAwareEntity;
+import net.minecraft.entity.damage.DamageTypes;
+import net.minecraft.entity.data.DataTracker;
+import net.minecraft.entity.data.TrackedData;
+import net.minecraft.entity.data.TrackedDataHandlerRegistry;
+import net.minecraft.entity.mob.CreeperEntity;
+import net.minecraft.entity.mob.HostileEntity;
+import net.minecraft.entity.passive.AnimalEntity;
 import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.registry.tag.BlockTags;
+import net.minecraft.nbt.NbtCompound;
+import net.minecraft.network.packet.s2c.play.PositionFlag;
+import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.text.Text;
+import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.RaycastContext;
 import net.minecraft.world.World;
 import software.bernie.geckolib.animatable.GeoEntity;
 import software.bernie.geckolib.animatable.instance.AnimatableInstanceCache;
-import software.bernie.geckolib.animation.*;
+import software.bernie.geckolib.animation.AnimatableManager;
 import software.bernie.geckolib.util.GeckoLibUtil;
+import java.util.EnumSet;
+import java.util.Objects;
 
-import java.util.ArrayList;
-import java.util.List;
-
-public class XysDwellerEntity extends PathAwareEntity implements Monster, GeoEntity {
-    public enum State { INTRO, WATCHING, MOVING, ASSASSINATE, CHASE, LEAP, FLEE, RECOVERY, BREAKFAST, BLACKOUT }
-
+public class XysDwellerEntity extends HostileEntity implements GeoEntity {
     private final AnimatableInstanceCache cache = GeckoLibUtil.createInstanceCache(this);
-    public final XysBrain brain;
-    public final XysBody body;
-    public final XysSocial social;
 
-    State currentState = State.INTRO;
-    int lastStateChangeAge = 0;
-    int stateTimer = 200;
-    int forcedStateTimer = 0;
-    int ticksUntilNextAttack = 0;
-    int leapCooldown = 0;
-    int watchHoldTimer = 0;
-    int losBlockedTicks = 0;
-    int navIdleTicks = 0;
-    int lastHitByPlayerAge = -1000;
-    int justLandedTicks = 0;
-    int recoveryTicks = 0;
-    int breakfastTimer = 0;
-    int animalsToHunt = 0;
-    int weakTicks = 0;
-    int chaseLostSightTicks = 0;
-    int hiddenFromPlayerTicks = 0;
-    int gazeCooldown = 0;
-    int waterEscapeTicks = 0;
-    int noProgressTicks = 0;
-    double lastProgressDist = -1;
-    boolean playerDeathHandled = false;
-    int lastLeapAge = -1000;
-    int lastFailedLeapAge = -1000;
-    double leapDirX = 0, leapDirZ = 0, leapHSpeed = 0;
-    boolean leapAimedAtPlayer = false;
-    boolean wasOnGround = true;
-    boolean didBiteThisChase = false;
-    boolean isGlowEnabled = false;
-    boolean statueLock = false;
-    boolean exitingWater = false;
-    LivingEntity foodTarget = null;
-    Vec3d targetPosition = null;
-    public boolean isCrawling = false;
-    public boolean isCrouching = false;
-    public boolean isActiveCrawling = false;
-    public float hunger = 70.0f;
-    int blackoutTimer = 0;
-    List<BlockPos> blackoutTargets = new ArrayList<>();
-    PlayerEntity currentTarget = null;
-    PlayerEntity lastTrackedPlayer = null;
+    public enum State {
+        INTRO, WATCHING, MOVING, ASSASSINATE, CHASE, BREACH, LEAP, FLEE, RECOVERY, BREAKFAST, BLACKOUT
+    }
 
-    public XysDwellerEntity(EntityType<? extends PathAwareEntity> entityType, World world) {
-        super(entityType, world);
+    private static final TrackedData<Boolean> DATA_CRAWLING = DataTracker.registerData(XysDwellerEntity.class, TrackedDataHandlerRegistry.BOOLEAN);
+    private static final TrackedData<String> DATA_STATE = DataTracker.registerData(XysDwellerEntity.class, TrackedDataHandlerRegistry.STRING);
+
+    public State currentState = State.INTRO;
+    public int stateTimer = 0;
+    public int forcedDuration = 0;
+    public float hunger = 0.0f;
+    public int eatingTicks = 0;
+    public int lastDamageTick = 0;
+    public int fleeEndTick = 0;
+    public boolean isLeaping = false;
+    public boolean crawlInFlight = false;
+    public boolean isGlowEnabled = false;
+    public float currentYaw = 0f;
+    public float smoothedSpeed = 0f;
+
+    public XysBrain brain;
+    public XysBody body;
+    public XysSocial social;
+
+    public XysDwellerEntity(EntityType<? extends HostileEntity> type, World world) {
+        super(type, world);
         this.setPersistent();
-        this.setCustomNameVisible(false);
+        this.moveControl = new MoveControl(this);
         this.brain = new XysBrain(this);
         this.body = new XysBody(this);
         this.social = new XysSocial(this);
     }
 
-    public net.minecraft.util.math.random.Random getRandomPublic() { return this.random; }
+    @Override
+    protected void initDataTracker(DataTracker.Builder builder) {
+        super.initDataTracker(builder);
+        builder.add(DATA_CRAWLING, false);
+        builder.add(DATA_STATE, State.INTRO.name());
+    }
+
     @Override public void checkDespawn() {}
     public State getState() { return this.currentState; }
-
-    public static DefaultAttributeContainer.Builder createDwellerAttributes() {
-        return MobEntity.createMobAttributes()
-                .add(EntityAttributes.GENERIC_MAX_HEALTH, 240.0)
-                .add(EntityAttributes.GENERIC_MOVEMENT_SPEED, 0.35)
-                .add(EntityAttributes.GENERIC_ATTACK_DAMAGE, 12.0)
-                .add(EntityAttributes.GENERIC_FOLLOW_RANGE, 200.0)
-                .add(EntityAttributes.GENERIC_STEP_HEIGHT, 1.0)
-                .add(EntityAttributes.GENERIC_WATER_MOVEMENT_EFFICIENCY, 1.0);
-    }
-
-    @Override protected void initGoals() { this.goalSelector.add(1, new SwimGoal(this)); }
-    @Override protected EntityNavigation createNavigation(World world) { return new XysNavigation(this, world); }
-    public void setGlowEnabled(boolean glow) { this.isGlowEnabled = glow; }
+    public boolean isCrawling() { return this.dataTracker.get(DATA_CRAWLING); }
+    public void setGlowEnabled(boolean glow) { this.isGlowEnabled = glow; this.setGlowing(glow); }
     public boolean isGlowEnabled() { return this.isGlowEnabled; }
 
-    void setState(State s) {
-        if (this.currentState == s) return;
-        this.currentState = s;
-        this.lastStateChangeAge = this.age;
-        if (s != State.CHASE && s != State.ASSASSINATE && s != State.LEAP) this.brain.clearPlan();
-        if (s != State.LEAP) this.isActiveCrawling = false;
+    public void setCrawling(boolean crawling) {
+        if (this.dataTracker.get(DATA_CRAWLING) != crawling) {
+            this.dataTracker.set(DATA_CRAWLING, crawling);
+            this.calculateDimensions();
+        }
     }
 
-    boolean canTransition() { return (this.age - this.lastStateChangeAge) >= 10; }
+    public void forceSetState(State s) {
+        this.forcedDuration = 0;
+        setState(s);
+    }
+
+    public void forceSetStateWithDuration(State s, int ticks) {
+        setState(s);
+        this.forcedDuration = ticks;
+    }
+
+    public void startBreakfastEvent(int animals) {
+        this.eatingTicks = 0;
+        forceSetState(State.BREAKFAST);
+    }
+
+    public void startBlackoutEvent() {
+        forceSetState(State.BLACKOUT);
+    }
+
+    public void setState(State newState) {
+        if (this.currentState != newState) {
+            State prev = this.currentState;
+            this.currentState = newState;
+            this.dataTracker.set(DATA_STATE, newState.name());
+            this.stateTimer = 0;
+            this.brain.onStateChanged(prev, newState);
+            if (newState == State.FLEE) XysAudio.onFleeStart(this);
+            this.log("State: " + prev + " -> " + newState);
+        }
+    }
+
+    public static DefaultAttributeContainer.Builder createDwellerAttributes() {
+        return HostileEntity.createHostileAttributes()
+                .add(EntityAttributes.GENERIC_MAX_HEALTH, 80.0D)
+                .add(EntityAttributes.GENERIC_MOVEMENT_SPEED, 0.36D)
+                .add(EntityAttributes.GENERIC_ATTACK_DAMAGE, 7.0D)
+                .add(EntityAttributes.GENERIC_FOLLOW_RANGE, 64.0D)
+                .add(EntityAttributes.GENERIC_KNOCKBACK_RESISTANCE, 0.55D)
+                .add(EntityAttributes.GENERIC_STEP_HEIGHT, 1.2D);
+    }
+
+    @Override protected EntityNavigation createNavigation(World world) { return new XysNavigation(this, world); }
+
+    @Override
+    public EntityDimensions getBaseDimensions(EntityPose pose) {
+        return isCrawling() ? EntityDimensions.changing(0.75f, 0.72f) : EntityDimensions.changing(0.75f, 1.55f);
+    }
 
     @Override
     public void tick() {
         super.tick();
         this.setGlowing(this.isGlowEnabled);
-        tickTimers();
-
-        PlayerEntity player = this.brain.selectBestTarget();
-        if (player != null) this.lastTrackedPlayer = player;
-        this.currentTarget = player;
-
-        if (!this.getWorld().isClient) this.body.updateHitboxState();
         if (this.getWorld().isClient) return;
+        if (this.forcedDuration > 0) this.forcedDuration--;
 
-        this.social.tickHunger();
-
-        PlayerEntity tracked = (player != null) ? player : this.lastTrackedPlayer;
-        if (tracked != null && tracked.isDead() && !this.playerDeathHandled) {
-            XysAudio.onPlayerDeath(this);
-            XysSocial.setReputation(tracked, XysSocial.DEFAULT_REP);
-            this.playerDeathHandled = true;
-            this.startBreakfastEvent(1);
-        }
-        if (player != null && !player.isDead() && this.playerDeathHandled) this.playerDeathHandled = false;
-
-        if (player == null || player.isCreative() || player.isSpectator()) {
-            if (this.currentState == State.RECOVERY) this.body.executeRecovery();
-            if (this.currentState == State.BREAKFAST) this.body.executeBreakfast(null);
-            this.body.handleWater(null);
-            this.social.handleCarrion();
+        PlayerEntity player = getTargetPlayer();
+        if (player == null) {
+            if (currentState != State.INTRO && currentState != State.BLACKOUT && currentState != State.FLEE) setState(State.WATCHING);
             return;
         }
-
-        this.social.markSeen(player);
-        this.body.handleWater(player);
-
-        boolean nowGround = this.isOnGround();
-        if (!this.wasOnGround && nowGround && this.currentState == State.LEAP) {
-            this.justLandedTicks = 6;
-            this.setState(State.CHASE);
-            this.leapDirX = 0; this.leapDirZ = 0; this.leapHSpeed = 0;
-            if (this.leapAimedAtPlayer && this.distanceTo(player) > 4.0) this.lastFailedLeapAge = this.age;
+        float rep = social.getEffectiveReputation(player);
+        AggressionTier tier = AggressionTier.resolve(rep, hunger);
+        if (!tier.isFearless() && detectExplosionThreat()) triggerFear(player, "Explosion");
+        if (player.isDead() && currentState != State.BREAKFAST && currentState != State.BLACKOUT && currentState != State.FLEE) {
+            XysAudio.onPlayerDeath(this);
+            social.modifyReputation(player, -15.0f);
+            setState(State.BREAKFAST);
         }
-        this.wasOnGround = nowGround;
-
-        float rep = this.social.getReputation(player);
-        double dist = this.distanceTo(player);
-        boolean canSee = this.canSee(player);
-        boolean inFov = this.isLookingAtMe(player, true);
-
-        if (this.statueLock) {
-            if (inFov && canSee) {
+        if (currentState == State.FLEE && this.forcedDuration <= 0) {
+            double dist = this.distanceTo(player);
+            if ((dist >= 24.0 && !hasCleanLOS(player)) || dist >= 34.0 || stateTimer >= 90) {
                 this.getNavigation().stop();
-                this.setVelocity(0, this.getVelocity().y, 0);
+                setState(State.WATCHING);
                 return;
             }
-            this.statueLock = false;
         }
-
-        if ((this.currentState != State.WATCHING || this.hasCleanLOS(player)) && this.brain.shouldLookAtPlayer()) {
-            this.getLookControl().lookAt(player, 60.0F, 60.0F);
+        if (this.isTouchingWater() || this.isSubmergedInWater()) {
+            boolean hunting = currentState == State.CHASE || currentState == State.ASSASSINATE || currentState == State.BREACH;
+            this.getNavigation().stop();
+            XysWaterMovement.tickWater(this, player, hunting);
+            if (hunting && this.distanceTo(player) <= 2.3 && this.tryAttack(player)) onSuccessfulBite(player, tier);
+            stateTimer++;
+            XysAudio.tick(this, player, this.distanceTo(player), rep);
+            return;
         }
-
-        if (this.forcedStateTimer <= 0) this.brain.evaluate(player, dist, canSee, inFov, rep);
-        this.body.executeState(player, dist, canSee, rep);
-        this.social.updateReputation(player, dist, canSee);
-        this.social.handleSounds(player, dist);
-        if (this.age % 10 == 0) this.social.updateActionBar(player, rep, dist, canSee);
+        this.brain.tick(player, tier);
+        this.body.tick(player);
+        this.social.tick(player);
+        if (Xysdweller.DEV_MODE && player instanceof ServerPlayerEntity sp) sendDevHud(sp, player, rep, tier);
+        stateTimer++;
+        XysAudio.tick(this, player, this.distanceTo(player), rep);
     }
 
-    void tickTimers() {
-        if (this.stateTimer > 0) this.stateTimer--;
-        if (this.forcedStateTimer > 0) this.forcedStateTimer--;
-        if (this.ticksUntilNextAttack > 0) this.ticksUntilNextAttack--;
-        if (this.leapCooldown > 0) this.leapCooldown--;
-        if (this.watchHoldTimer > 0) this.watchHoldTimer--;
-        if (this.justLandedTicks > 0) this.justLandedTicks--;
-        if (this.gazeCooldown > 0) this.gazeCooldown--;
-        if (this.breakfastTimer > 0) this.breakfastTimer--;
-        if (this.blackoutTimer > 0) this.blackoutTimer--;
+    private boolean detectExplosionThreat() {
+        if (currentState == State.FLEE || currentState == State.BLACKOUT || currentState == State.RECOVERY) return false;
+        Box scan = this.getBoundingBox().expand(10.0);
+        if (!this.getWorld().getEntitiesByClass(CreeperEntity.class, scan, c -> c.getClientFuseTime(1.0f) > 0.65f).isEmpty()) return true;
+        return !this.getWorld().getEntitiesByClass(TntEntity.class, scan, t -> t.getFuse() <= 15).isEmpty();
+    }
+
+    public void triggerFear(PlayerEntity player, String reason) {
+        AggressionTier tier = player != null ? AggressionTier.resolve(social.getEffectiveReputation(player), hunger) : AggressionTier.YELLOW;
+        if (tier.isFearless() && this.getHealth() > this.getMaxHealth() * 0.3f) return;
+        this.log("Fear triggered by: " + reason);
+        this.brain.clearPlan();
+        this.isLeaping = false;
+        this.crawlInFlight = false;
+        this.setCrawling(false);
+        this.fleeEndTick = this.age + 90;
+        if (player != null) social.modifyReputation(player, 4.0f);
+        setState(State.FLEE);
+    }
+
+    public void onSuccessfulBite(PlayerEntity player, AggressionTier tier) {
+        XysAudio.onBite(this, player);
+        this.hunger = Math.max(0.0f, this.hunger - 12.0f);
+        if (tier == AggressionTier.GREEN && currentState == State.ASSASSINATE) {
+            social.modifyReputation(player, -6.0f);
+            this.brain.clearPlan();
+            this.fleeEndTick = this.age + 80;
+            setState(State.FLEE);
+        }
+    }
+
+    public void onShotgunFiredNear(ServerPlayerEntity shooter, double distance) {
+        AggressionTier tier = AggressionTier.resolve(social.getEffectiveReputation(shooter), hunger);
+        if (tier.isFearless() && this.getHealth() > this.getMaxHealth() * 0.3f) return;
+        if (distance <= 28.0) triggerFear(shooter, "Shotgun blast");
+    }
+
+    private void sendDevHud(ServerPlayerEntity sp, PlayerEntity player, float rep, AggressionTier tier) {
+        String hud = String.format("[%s|%s|%s|d:%d|p:%s|h:%d] | Rep: %.1f",
+                tier.name(), currentState.name(), hasCleanLOS(player) ? "LOS" : "---",
+                (int) this.distanceTo(player), brain.getCurrentPlanLabel(), (int) this.getHealth(), rep);
+        sp.sendMessage(Text.literal(hud), true);
+    }
+
+    public PlayerEntity getTargetPlayer() {
+        PlayerEntity closest = null;
+        double minDist = 80.0;
+        for (PlayerEntity p : this.getWorld().getPlayers()) {
+            if (p.isCreative() || p.isSpectator()) continue;
+            double d = this.distanceTo(p);
+            if (d < minDist) { minDist = d; closest = p; }
+        }
+        return closest;
     }
 
     public boolean hasCleanLOS(PlayerEntity player) {
-        Vec3d from = new Vec3d(this.getX(), this.getEyeY(), this.getZ());
-        Vec3d to = player.getEyePos();
-        Vec3d dir = to.subtract(from);
-        double dist = dir.length();
-        if (dist < 0.1) return true;
-        dir = dir.normalize();
-        for (double d = 0.4; d < dist; d += 0.4) {
-            BlockState s = this.getWorld().getBlockState(BlockPos.ofFloored(from.add(dir.multiply(d))));
-            if (s.isAir() || s.isOf(Blocks.GLASS) || s.isOf(Blocks.GLASS_PANE) ||
-                    s.isIn(BlockTags.FENCES) || s.isIn(BlockTags.FENCE_GATES) ||
-                    s.isIn(BlockTags.DOORS) || s.isIn(BlockTags.TRAPDOORS) ||
-                    s.isOf(Blocks.COBWEB) || !s.isOpaque()) continue;
-            return false;
+        Vec3d start = new Vec3d(this.getX(), this.getEyeY(), this.getZ());
+        Vec3d end = new Vec3d(player.getX(), player.getEyeY(), player.getZ());
+        return this.getWorld().raycast(new RaycastContext(start, end, RaycastContext.ShapeType.VISUAL, RaycastContext.FluidHandling.NONE, this)).getType() == HitResult.Type.MISS;
+    }
+
+    public void moveAwayFromPlayer(PlayerEntity player, double speedMod) {
+        Vec3d away = this.getPos().subtract(player.getPos());
+        if (away.lengthSquared() < 0.01) away = new Vec3d(1, 0, 0);
+        Vec3d goal = this.getPos().add(new Vec3d(away.x, 0, away.z).normalize().multiply(18.0));
+        this.getNavigation().startMovingTo(goal.x, goal.y, goal.z, speedMod);
+    }
+
+    public void teleportNearPlayerAndFlee(PlayerEntity player) {
+        double angle = this.random.nextDouble() * Math.PI * 2.0;
+        double dist = 16.0 + this.random.nextDouble() * 8.0;
+        BlockPos top = this.getWorld().getTopPosition(net.minecraft.world.Heightmap.Type.MOTION_BLOCKING_NO_LEAVES,
+                BlockPos.ofFloored(player.getX() + Math.cos(angle) * dist, 0, player.getZ() + Math.sin(angle) * dist));
+        this.teleport(Objects.requireNonNull(this.getServer()).getWorld(this.getWorld().getRegistryKey()),
+                top.getX() + 0.5, top.getY(), top.getZ() + 0.5, EnumSet.noneOf(PositionFlag.class), this.getYaw(), this.getPitch());
+        this.fleeEndTick = this.age + 70;
+        setState(State.FLEE);
+    }
+
+    public AnimalEntity findNearestAnimal(double radius) {
+        AnimalEntity best = null;
+        double bestD = Double.MAX_VALUE;
+        for (AnimalEntity a : this.getWorld().getEntitiesByClass(AnimalEntity.class, this.getBoundingBox().expand(radius), Entity::isAlive)) {
+            double d = this.distanceTo(a);
+            if (d < bestD) { bestD = d; best = a; }
         }
-        return true;
+        return best;
     }
 
-    public boolean isLookingAtMe(PlayerEntity player, boolean directlyLooking) {
-        if (player.isSpectator() || player.isCreative()) return false;
-        Vec3d viewVector = player.getRotationVec(1.0F).normalize();
-        Vec3d difference = new Vec3d(this.getX() - player.getX(), this.getEyeY() - player.getEyeY(), this.getZ() - player.getZ()).normalize();
-        double dot = viewVector.dotProduct(difference);
-        return directlyLooking ? (dot > 0.985D && hasCleanLOS(player)) : dot > 0.4D;
-    }
-
-    public boolean isLeapPassable(BlockState s) {
-        if (s.isAir() || s.isOf(Blocks.GLASS) || s.isOf(Blocks.GLASS_PANE) ||
-                s.isIn(BlockTags.FENCES) || s.isIn(BlockTags.FENCE_GATES) ||
-                s.isIn(BlockTags.DOORS) || s.isIn(BlockTags.TRAPDOORS) ||
-                s.isIn(BlockTags.LEAVES) || s.isOf(Blocks.COBWEB)) return true;
-        return !s.isOpaque();
-    }
-
-    public static final double MAX_LEAP_DISTANCE = 16.0;
-
-    public boolean canLeapTo(Vec3d start, Vec3d target) {
-        double horiz = Math.sqrt((target.x - start.x) * (target.x - start.x) + (target.z - start.z) * (target.z - start.z));
-        if (horiz > MAX_LEAP_DISTANCE) return false;
-        if (horiz < 0.5) return true;
-        double heightDiff = target.y - start.y;
-        double vy = Math.sqrt(0.16 * Math.max(0.5, heightDiff + 1.5));
-        vy = Math.max(0.55, Math.min(1.35, vy));
-        return simulateArc(start, target, vy);
-    }
-
-    private boolean simulateArc(Vec3d start, Vec3d target, double vy) {
-        double dx = target.x - start.x, dz = target.z - start.z;
-        double horizDist = Math.sqrt(dx * dx + dz * dz);
-        if (horizDist < 0.5) return true;
-        double airtime = 2 * vy / 0.08;
-        double hspeed = horizDist / (airtime * 0.85);
-        double dirX = dx / horizDist, dirZ = dz / horizDist;
-        double x = start.x, y = start.y + 0.5, z = start.z, vyCur = vy;
-        int maxTicks = (int) airtime + 3;
-        for (int t = 0; t < maxTicks; t++) {
-            x += dirX * hspeed; z += dirZ * hspeed; y += vyCur; vyCur -= 0.08;
-            if (!isLeapPassable(this.getWorld().getBlockState(BlockPos.ofFloored(x, y, z)))) return false;
-        }
-        return true;
-    }
-
-    public void startBreakfastEvent(int animals) {
-        this.setState(State.BREAKFAST);
-        this.forcedStateTimer = 0;
-        this.animalsToHunt = Math.max(1, Math.min(10, animals));
-        this.breakfastTimer = 1200;
-        this.foodTarget = null;
-        this.targetPosition = null;
-        this.navIdleTicks = 0;
-        this.blackoutTargets = new ArrayList<>();
-        this.blackoutTimer = 0;
-    }
-
-    public void startBlackoutEvent() {
-        this.setState(State.BLACKOUT);
-        this.forcedStateTimer = 0;
-        this.blackoutTimer = 600;
-        this.blackoutTargets = new ArrayList<>();
-        this.targetPosition = null;
-        this.navIdleTicks = 0;
+    public void performLeap(Vec3d target, boolean crawlInFlight, boolean torpedo) {
+        this.setVelocity(XysTactics.computeLeapVelocity(this.getPos(), target, torpedo));
+        this.velocityDirty = true;
+        this.isLeaping = true;
+        this.crawlInFlight = crawlInFlight;
+        if (crawlInFlight) this.setCrawling(true);
+        XysAudio.onLeap(this, true);
     }
 
     @Override
     public boolean damage(DamageSource source, float amount) {
-        boolean flag = super.damage(source, amount);
-        if (!flag) return false;
-
-        if (source.getSource() instanceof ShotgunPelletEntity && source.getAttacker() instanceof PlayerEntity player) {
-            this.social.modify(player, 25.0f, "Выстрел", true);
-            float hpPct = this.getHealth() / this.getMaxHealth();
-            boolean accessible = this.brain.isPlayerAccessible(player);
-            if (hpPct < 0.35f && accessible) {
-                this.setState(State.CHASE);
-                this.statueLock = false;
-                this.stateTimer = 800;
-            } else {
-                float rep = this.social.getReputation(player);
-                boolean flee = true;
-                if (rep < 30f) flee = this.getRandomPublic().nextFloat() < 0.2f;
-                else if (rep < 60f) flee = this.getRandomPublic().nextFloat() < 0.5f;
-                if (flee) {
-                    this.setState(State.FLEE);
-                    this.stateTimer = 400;
-                    this.getNavigation().stop();
-                } else {
-                    this.setState(State.CHASE);
-                    this.statueLock = false;
-                    this.stateTimer = 600;
-                }
+        boolean hit = super.damage(source, amount);
+        if (hit && !this.getWorld().isClient) {
+            this.lastDamageTick = this.age;
+            PlayerEntity player = getTargetPlayer();
+            if (source.isOf(DamageTypes.EXPLOSION) || source.isOf(DamageTypes.PLAYER_EXPLOSION)) { triggerFear(player, "Explosion damage"); return true; }
+            if (this.getHealth() <= this.getMaxHealth() * 0.28f) { triggerFear(player, "Critical HP"); return true; }
+            if (player != null) {
+                AggressionTier tier = AggressionTier.resolve(social.getEffectiveReputation(player), hunger);
+                if (!tier.isFearless() && amount >= 10.0f) triggerFear(player, "Heavy hit");
+                else if (currentState == State.WATCHING || currentState == State.MOVING || currentState == State.INTRO) setState(State.CHASE);
             }
-            XysAudio.onShotgunDamage(this, accessible && hpPct < 0.35f);
-        } else if (source.getAttacker() instanceof PlayerEntity player) {
-            this.lastHitByPlayerAge = this.age;
-            this.weakTicks = 0;
-            this.social.modify(player, Math.min(8.0f, amount * 0.5f), "Урон", false);
-            if (this.currentState != State.FLEE) {
-                float hpPct = this.getHealth() / this.getMaxHealth();
-                boolean accessible = this.brain.isPlayerAccessible(player);
-                if (hpPct < 0.3f && !accessible) {
-                    this.setState(State.FLEE); this.stateTimer = 200;
-                } else if (hpPct < 0.6f && !accessible) {
-                    this.setState(State.FLEE); this.stateTimer = 160;
-                } else {
-                    this.setState(State.CHASE);
-                    this.didBiteThisChase = false;
-                    this.stateTimer = 500;
-                }
-            }
-        } else if (source.getAttacker() instanceof XysDwellerEntity && source.getAttacker() != this) {
-            PlayerEntity nearestPlayer = this.getWorld().getClosestPlayer(this, 50.0D);
-            if (nearestPlayer != null) this.social.modify(nearestPlayer, -5.0f, "Агрессия лис", false);
         }
-        return true;
+        return hit;
     }
-
-    public void forceSetState(State state) { forceSetStateWithDuration(state, 200); }
-
-    public void forceSetStateWithDuration(State state, int lockTicks) {
-        this.setState(state);
-        this.targetPosition = null;
-        this.forcedStateTimer = lockTicks;
-        this.didBiteThisChase = false;
-        this.leapCooldown = 0;
-        this.recoveryTicks = 0;
-        this.foodTarget = null;
-        this.navIdleTicks = 0;
-        this.animalsToHunt = 0; this.breakfastTimer = 0;
-        this.noProgressTicks = 0;
-        this.leapDirX = 0; this.leapDirZ = 0; this.leapHSpeed = 0;
-        this.stateTimer = 200; this.watchHoldTimer = 0;
-        this.chaseLostSightTicks = 0; this.hiddenFromPlayerTicks = 0;
-        this.losBlockedTicks = 0;
-        this.statueLock = false; this.waterEscapeTicks = 0; this.exitingWater = false;
-        this.blackoutTargets = new ArrayList<>(); this.blackoutTimer = 0;
-    }
-
-    @Override public void remove(Entity.RemovalReason reason) { XysAudio.cleanup(this); super.remove(reason); }
 
     @Override
-    public void registerControllers(AnimatableManager.ControllerRegistrar controllers) {
-        controllers.add(new AnimationController<>(this, "main", 5, this::animationPredicate));
-        controllers.add(new AnimationController<>(this, "combat", 0, state -> PlayState.STOP)
-                .triggerableAnim("attack", RawAnimation.begin().thenPlay("attack"))
-                .triggerableAnim("hurt", RawAnimation.begin().thenPlay("hurt")));
+    public boolean handleFallDamage(float fallDistance, float damageMultiplier, DamageSource damageSource) {
+        if (fallDistance < 8.0f) return false;
+        return super.handleFallDamage(fallDistance - 6.0f, damageMultiplier * 0.5f, damageSource);
     }
 
-    private PlayState animationPredicate(AnimationState<XysDwellerEntity> state) {
-        String anim;
-        if (this.isActiveCrawling || this.isCrawling) anim = "crawl";
-        else if (this.isCrouching) anim = "crouch";
-        else anim = switch (this.currentState) {
-                case CHASE, ASSASSINATE, FLEE -> "run";
-                case LEAP -> "leap";
-                case WATCHING, INTRO -> "idle";
-                case MOVING -> "walk";
-                case BREAKFAST, RECOVERY -> "eat";
-                case BLACKOUT -> "walk";
-            };
-        return state.setAndContinue(RawAnimation.begin().thenLoop(anim));
-    }
-
-    public void triggerAttackAnim() { triggerAnim("combat", "attack"); }
-    public void triggerHurtAnim() { triggerAnim("combat", "hurt"); }
+    public void log(String msg) { if (Xysdweller.LOGGING_ENABLED) Xysdweller.LOGGER.info("[XysDweller] " + msg); }
+    @Override public void writeCustomDataToNbt(NbtCompound nbt) { super.writeCustomDataToNbt(nbt); nbt.putFloat("XysHunger", this.hunger); nbt.putString("XysState", this.currentState.name()); }
+    @Override public void readCustomDataFromNbt(NbtCompound nbt) { super.readCustomDataFromNbt(nbt); if (nbt.contains("XysHunger")) this.hunger = nbt.getFloat("XysHunger"); }
+    @Override public void registerControllers(AnimatableManager.ControllerRegistrar controllers) {}
     @Override public AnimatableInstanceCache getAnimatableInstanceCache() { return this.cache; }
 }
