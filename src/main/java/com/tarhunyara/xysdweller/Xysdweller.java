@@ -69,15 +69,8 @@ public class Xysdweller implements ModInitializer {
 				int chance = night ? (rep < 100 ? 250 : 600) : (rep < 100 ? 150 : 400);
 				if (world.getRandom().nextInt(chance) != 0) continue;
 
-				double angle = world.getRandom().nextDouble() * Math.PI * 2;
-				double dist = 55 + world.getRandom().nextDouble() * 10;
-				int tx = (int)(targetPlayer.getX() + Math.cos(angle) * dist);
-				int tz = (int)(targetPlayer.getZ() + Math.sin(angle) * dist);
-				BlockPos top = world.getTopPosition(Heightmap.Type.MOTION_BLOCKING_NO_LEAVES, new BlockPos(tx, 0, tz));
-
-				if (Math.abs(top.getY() - targetPlayer.getY()) > 20) continue;
-				if (!world.getBlockState(top).getFluidState().isEmpty()) continue;
-				if (!world.getBlockState(top.down()).isSolidBlock(world, top.down())) continue;
+				BlockPos top = com.tarhunyara.xysdweller.entity.XysParkour.findSafeSpawnPos(world, targetPlayer.getX(), targetPlayer.getZ(), 55.0, 65.0);
+				if (top == null || Math.abs(top.getY() - targetPlayer.getY()) > 20) continue;
 
 				XysDwellerEntity entity = ModEntities.XYS_DWELLER.create(world);
 				if (entity == null) continue;

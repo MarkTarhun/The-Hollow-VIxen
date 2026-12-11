@@ -51,7 +51,11 @@ public class XysDwellerEntity extends HostileEntity implements GeoEntity {
     public int lastDamageTick = 0;
     public int fleeEndTick = 0;
     public boolean isLeaping = false;
+    public int leapCritTicks = 0;
+    public int flightTicks = 0;
     public boolean crawlInFlight = false;
+    public int forceCrawlTicks = 0;
+    public int crawlAttackCooldown = 0;
     public boolean isGlowEnabled = false;
     public float currentYaw = 0f;
     public float smoothedSpeed = 0f;
@@ -123,8 +127,8 @@ public class XysDwellerEntity extends HostileEntity implements GeoEntity {
     public static DefaultAttributeContainer.Builder createDwellerAttributes() {
         return HostileEntity.createHostileAttributes()
                 .add(EntityAttributes.GENERIC_MAX_HEALTH, 80.0D)
-                .add(EntityAttributes.GENERIC_MOVEMENT_SPEED, 0.36D)
-                .add(EntityAttributes.GENERIC_ATTACK_DAMAGE, 7.0D)
+                .add(EntityAttributes.GENERIC_MOVEMENT_SPEED, 0.29D)
+                .add(EntityAttributes.GENERIC_ATTACK_DAMAGE, 5.0D)
                 .add(EntityAttributes.GENERIC_FOLLOW_RANGE, 64.0D)
                 .add(EntityAttributes.GENERIC_KNOCKBACK_RESISTANCE, 0.55D)
                 .add(EntityAttributes.GENERIC_STEP_HEIGHT, 1.2D);
@@ -134,7 +138,8 @@ public class XysDwellerEntity extends HostileEntity implements GeoEntity {
 
     @Override
     public EntityDimensions getBaseDimensions(EntityPose pose) {
-        return isCrawling() ? EntityDimensions.changing(0.75f, 0.72f) : EntityDimensions.changing(0.75f, 1.55f);
+        if (this.isLeaping) return EntityDimensions.changing(0.55f, 0.72f);
+        return isCrawling() ? EntityDimensions.changing(0.72f, 0.72f) : EntityDimensions.changing(0.75f, 1.55f);
     }
 
     @Override
@@ -165,11 +170,18 @@ public class XysDwellerEntity extends HostileEntity implements GeoEntity {
                 return;
             }
         }
+        if (this.hasVehicle() && this.getVehicle() != null) {
+            this.getVehicle().kill();
+            this.stopRiding();
+        }
+        if (this.leapCritTicks > 0) this.leapCritTicks--;
+        if (this.crawlAttackCooldown > 0) this.crawlAttackCooldown--;
+        if (this.isLeaping) this.flightTicks++;
         if (this.isTouchingWater() || this.isSubmergedInWater()) {
             boolean hunting = currentState == State.CHASE || currentState == State.ASSASSINATE || currentState == State.BREACH;
             this.getNavigation().stop();
             XysWaterMovement.tickWater(this, player, hunting);
-            if (hunting && this.distanceTo(player) <= 2.3 && this.tryAttack(player)) onSuccessfulBite(player, tier);
+            if (hunting && this.distanceTo(player) <= 3.15 && tryBiteTarget(player, tier)) {}
             stateTimer++;
             XysAudio.tick(this, player, this.distanceTo(player), rep);
             return;
@@ -220,9 +232,12 @@ public class XysDwellerEntity extends HostileEntity implements GeoEntity {
     }
 
     private void sendDevHud(ServerPlayerEntity sp, PlayerEntity player, float rep, AggressionTier tier) {
-        String hud = String.format("[%s|%s|%s|d:%d|p:%s|h:%d] | Rep: %.1f",
+        int dy = (int) Math.round(player.getY() - this.getY());
+        int hd = (int) Math.round(Math.hypot(player.getX() - this.getX(), player.getZ() - this.getZ()));
+        String hud = String.format("[%s|%s|%s|d:%d|dy:%d|hd:%d|p:%s|stk:%d|c:%d|h:%d]",
                 tier.name(), currentState.name(), hasCleanLOS(player) ? "LOS" : "---",
-                (int) this.distanceTo(player), brain.getCurrentPlanLabel(), (int) this.getHealth(), rep);
+                (int) this.distanceTo(player), dy, hd, brain.getCurrentPlanLabel(),
+                brain.getStuckTicks(), isCrawling() ? 1 : 0, (int) this.getHealth());
         sp.sendMessage(Text.literal(hud), true);
     }
 
@@ -272,20 +287,61 @@ public class XysDwellerEntity extends HostileEntity implements GeoEntity {
     }
 
     public void performLeap(Vec3d target, boolean crawlInFlight, boolean torpedo) {
-        this.setVelocity(XysTactics.computeLeapVelocity(this.getPos(), target, torpedo));
+        Vec3d vel = XysParkour.computeLaunchVelocity(this.getPos(), target, torpedo);
+        if (vel == null) return;
+        this.setVelocity(vel);
         this.velocityDirty = true;
         this.isLeaping = true;
+        this.flightTicks = 0;
+        this.leapCritTicks = 28;
         this.crawlInFlight = crawlInFlight;
-        if (crawlInFlight) this.setCrawling(true);
+        if (crawlInFlight) { this.forceCrawlTicks = 24; this.setCrawling(true); }
         XysAudio.onLeap(this, true);
     }
+
+    public boolean tryBiteTarget(PlayerEntity player, AggressionTier tier) {
+        if (!hasCleanLOS(player)) return false;
+        double maxReach = (this.isTouchingWater() || this.isSubmergedInWater()) ? 2.75 : 2.25;
+        if (this.distanceTo(player) > maxReach) return false;
+        boolean crit = this.isLeaping || this.leapCritTicks > 0;
+        if (crit) {
+            player.damage(this.getDamageSources().mobAttack(this), 10.0f);
+            this.swingHand(net.minecraft.util.Hand.MAIN_HAND);
+            this.leapCritTicks = 0;
+            onSuccessfulBite(player, tier);
+            return true;
+        }
+        this.swingHand(net.minecraft.util.Hand.MAIN_HAND);
+        if (isCrawling()) {
+            if (this.crawlAttackCooldown > 0) return false;
+            this.crawlAttackCooldown = 26;
+            if (player.damage(this.getDamageSources().mobAttack(this), 3.0f)) { onSuccessfulBite(player, tier); return true; }
+            return false;
+        }
+        if (this.tryAttack(player)) {
+            onSuccessfulBite(player, tier);
+            return true;
+        }
+        return false;
+    }
+
+    @Override
+    public boolean startRiding(Entity entity, boolean force) {
+        if (!this.getWorld().isClient) entity.kill();
+        return false;
+    }
+
+    @Override
+    public void slowMovement(net.minecraft.block.BlockState state, Vec3d multiplier) {}
 
     @Override
     public boolean damage(DamageSource source, float amount) {
         boolean hit = super.damage(source, amount);
+        if (hit && source.isIn(net.minecraft.registry.tag.DamageTypeTags.IS_FIRE)) { this.addVelocity((this.random.nextDouble() - 0.5) * 0.75, 0.45, (this.random.nextDouble() - 0.5) * 0.75); this.velocityDirty = true; }
         if (hit && !this.getWorld().isClient) {
             this.lastDamageTick = this.age;
             PlayerEntity player = getTargetPlayer();
+            if (source.isOf(DamageTypes.IN_WALL)) return false;
             if (source.isOf(DamageTypes.EXPLOSION) || source.isOf(DamageTypes.PLAYER_EXPLOSION)) { triggerFear(player, "Explosion damage"); return true; }
             if (this.getHealth() <= this.getMaxHealth() * 0.28f) { triggerFear(player, "Critical HP"); return true; }
             if (player != null) {

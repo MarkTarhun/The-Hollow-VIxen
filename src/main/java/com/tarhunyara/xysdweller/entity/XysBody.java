@@ -1,6 +1,9 @@
 package com.tarhunyara.xysdweller.entity;
 
+import net.minecraft.entity.attribute.EntityAttributeInstance;
+import net.minecraft.entity.attribute.EntityAttributes;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
@@ -12,30 +15,37 @@ public class XysBody {
     }
 
     public void tick(PlayerEntity player) {
+        if (v.forceCrawlTicks > 0) v.forceCrawlTicks--;
         updatePose();
+        updateCrawlSpeedModifier();
         updateRotation(player);
         updateSmoothedSpeed();
         updateHunger();
     }
 
     private void updatePose() {
-        if (v.isLeaping && v.crawlInFlight) {
+        if (!hasClearUpperHalf() || v.isLeaping || v.crawlInFlight || v.forceCrawlTicks > 0) {
             v.setCrawling(true);
             return;
         }
-        if (v.isLeaping) {
-            v.setCrawling(false);
-            return;
-        }
-        if (v.currentState == XysDwellerEntity.State.FLEE
-                || v.currentState == XysDwellerEntity.State.BREACH
-                || v.currentState == XysDwellerEntity.State.WATCHING) {
-            boolean ceilingLow = !v.getWorld().getBlockState(v.getBlockPos().up())
-                    .getCollisionShape(v.getWorld(), v.getBlockPos().up()).isEmpty();
-            v.setCrawling(ceilingLow);
-            return;
-        }
         v.setCrawling(XysPathfinder.shouldCrawlNow(v));
+    }
+
+    public boolean hasClearUpperHalf() {
+        double x = v.getX();
+        double y = v.getY();
+        double z = v.getZ();
+        Box upperHalf = new Box(x - 0.36, y + 0.76, z - 0.36, x + 0.36, y + 1.56, z + 0.36);
+        return v.getWorld().isSpaceEmpty(v, upperHalf);
+    }
+
+    private void updateCrawlSpeedModifier() {
+        EntityAttributeInstance attr = v.getAttributeInstance(EntityAttributes.GENERIC_MOVEMENT_SPEED);
+        if (attr == null) return;
+        double targetBase = (v.isCrawling() && !v.isLeaping) ? 0.20D : 0.29D;
+        if (Math.abs(attr.getBaseValue() - targetBase) > 0.001D) {
+            attr.setBaseValue(targetBase);
+        }
     }
 
     private void updateRotation(PlayerEntity player) {

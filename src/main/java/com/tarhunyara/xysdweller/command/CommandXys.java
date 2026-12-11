@@ -141,14 +141,9 @@ public class CommandXys {
             }
         }
 
-        double angle = world.getRandom().nextDouble() * Math.PI * 2;
-        double dist = 40 + world.getRandom().nextDouble() * 20;
-        BlockPos top = world.getTopPosition(Heightmap.Type.MOTION_BLOCKING_NO_LEAVES,
-                BlockPos.ofFloored(player.getX() + Math.cos(angle) * dist, player.getY() + 6, player.getZ() + Math.sin(angle) * dist));
-        if (!world.getBlockState(top).getFluidState().isEmpty()
-                || !world.getBlockState(top.down()).isSolidBlock(world, top.down())) {
-            top = world.getTopPosition(Heightmap.Type.MOTION_BLOCKING_NO_LEAVES,
-                    BlockPos.ofFloored(player.getX() + Math.cos(angle + Math.PI) * dist, player.getY() + 6, player.getZ() + Math.sin(angle + Math.PI) * dist));
+        BlockPos top = com.tarhunyara.xysdweller.entity.XysParkour.findSafeSpawnPos(world, player.getX(), player.getZ(), 40.0, 60.0);
+        if (top == null) {
+            top = world.getTopPosition(Heightmap.Type.MOTION_BLOCKING, BlockPos.ofFloored(player.getX() + 45, 0, player.getZ()));
         }
 
         XysDwellerEntity dweller = ModEntities.XYS_DWELLER.create(world);

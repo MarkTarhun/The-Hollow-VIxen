@@ -1,9 +1,11 @@
 package com.tarhunyara.xysdweller.entity;
 
 import net.minecraft.block.*;
+import net.minecraft.entity.ai.pathing.Path;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
@@ -32,58 +34,72 @@ public final class XysPathfinder {
         return h < 0.0f || h >= 45.0f;
     }
 
+    public static boolean isOneBlockGap(World w, BlockPos pos) {
+        BlockState lower = w.getBlockState(pos);
+        BlockState upper = w.getBlockState(pos.up());
+        return (lower.getCollisionShape(w, pos).isEmpty() || isIgnorableFoliage(lower))
+                && !upper.getCollisionShape(w, pos.up()).isEmpty()
+                && !isIgnorableFoliage(upper);
+    }
+
+    public static boolean hasDirectWalkablePath(XysDwellerEntity v, PlayerEntity player) {
+        if (Math.abs(player.getY() - v.getY()) >= 1.6) return false;
+        Path path = v.getNavigation().findPathTo(player, 1);
+        if (path == null || !path.reachesTarget()) return false;
+        double straight = v.distanceTo(player);
+        return path.getLength() <= straight + 4.5;
+    }
+
     public static boolean shouldCrawlNow(XysDwellerEntity v) {
         World w = v.getWorld();
-        BlockPos feet = v.getBlockPos();
-        if (!w.getBlockState(feet.up()).getCollisionShape(w, feet.up()).isEmpty()) return true;
+        Box upper = new Box(v.getX() - 0.36, v.getY() + 0.76, v.getZ() - 0.36, v.getX() + 0.36, v.getY() + 1.56, v.getZ() + 0.36);
+        if (!w.isSpaceEmpty(v, upper)) return true;
+
         Vec3d vel = v.getVelocity();
-        Vec3d look = Math.hypot(vel.x, vel.z) > 0.04
+        Vec3d look = Math.hypot(vel.x, vel.z) > 0.03
                 ? new Vec3d(vel.x, 0, vel.z).normalize()
                 : Vec3d.fromPolar(0, v.getYaw()).normalize();
-        for (double dist : new double[]{0.75, 1.35, 1.95}) {
-            BlockPos front = BlockPos.ofFloored(v.getX() + look.x * dist, v.getY() + 0.1, v.getZ() + look.z * dist);
-            if (w.getBlockState(front).getCollisionShape(w, front).isEmpty()
-                    && !w.getBlockState(front.up()).getCollisionShape(w, front.up()).isEmpty()) {
-                return verifyTunnelLength(w, front, look, 6);
-            }
+
+        for (double dist : new double[]{0.55, 1.05}) {
+            BlockPos front = BlockPos.ofFloored(v.getX() + look.x * dist, v.getY() + 0.15, v.getZ() + look.z * dist);
+            if (!w.getBlockState(front).getCollisionShape(w, front).isEmpty()) return false;
+            if (isOneBlockGap(w, front)) return true;
         }
         return false;
     }
 
-    private static boolean verifyTunnelLength(World w, BlockPos start, Vec3d dir, int maxLen) {
-        for (int i = 1; i <= maxLen; i++) {
-            BlockPos step = BlockPos.ofFloored(start.getX() + 0.5 + dir.x * i, start.getY(), start.getZ() + 0.5 + dir.z * i);
-            if (!w.getBlockState(step).getCollisionShape(w, step).isEmpty()) return false;
-            if (w.getBlockState(step.up()).getCollisionShape(w, step.up()).isEmpty()) return true;
-        }
-        return false;
-    }
-
-    public static BlockPos findCrawlEntranceNearPlayer(XysDwellerEntity v, PlayerEntity player) {
+    public static BlockPos findCrawlEntranceBetween(XysDwellerEntity v, PlayerEntity player) {
         World w = v.getWorld();
-        BlockPos pPos = player.getBlockPos();
+        BlockPos self = v.getBlockPos();
         Vec3d selfPos = v.getPos();
+        Vec3d pVec = player.getPos();
+        double curDist = selfPos.distanceTo(pVec);
         BlockPos best = null;
         double bestCost = Double.MAX_VALUE;
-        for (int dx = -8; dx <= 8; dx++) {
-            for (int dz = -8; dz <= 8; dz++) {
-                for (int dy = -1; dy <= 2; dy++) {
-                    BlockPos pos = pPos.add(dx, dy, dz);
-                    if (!w.getBlockState(pos.down()).isSolidBlock(w, pos.down())) continue;
-                    if (!w.getBlockState(pos).getCollisionShape(w, pos).isEmpty()) continue;
-                    if (w.getBlockState(pos.up()).getCollisionShape(w, pos.up()).isEmpty()) continue;
+
+        for (int dx = -10; dx <= 10; dx++) {
+            for (int dz = -10; dz <= 10; dz++) {
+                for (int dy = -2; dy <= 2; dy++) {
+                    BlockPos pos = self.add(dx, dy, dz);
+                    if (w.getBlockState(pos.down()).getCollisionShape(w, pos.down()).isEmpty()) continue;
+                    if (!isOneBlockGap(w, pos)) continue;
+
                     for (Direction dir : Direction.Type.HORIZONTAL) {
                         BlockPos out = pos.offset(dir);
-                        if (w.getBlockState(out).getCollisionShape(w, out).isEmpty()
-                                && w.getBlockState(out.up()).getCollisionShape(w, out.up()).isEmpty()
-                                && w.getBlockState(out.down()).isSolidBlock(w, out.down())) {
-                            double penalty = pos.getSquaredDistance(pPos) * 2.5;
-                            if (penalty > 36.0) continue;
-                            double cost = Vec3d.ofBottomCenter(out).distanceTo(selfPos) + penalty;
-                            if (cost < bestCost) {
-                                bestCost = cost;
-                                best = out;
-                            }
+                        BlockPos inside = pos.offset(dir.getOpposite());
+                        if (!w.getBlockState(out).getCollisionShape(w, out).isEmpty()) continue;
+                        if (w.getBlockState(out.down()).getCollisionShape(w, out.down()).isEmpty()) continue;
+                        if (!w.getBlockState(inside).getCollisionShape(w, inside).isEmpty()) continue;
+
+                        Vec3d insideVec = Vec3d.ofBottomCenter(inside);
+                        Vec3d outVec = Vec3d.ofBottomCenter(out);
+                        if (insideVec.distanceTo(pVec) >= outVec.distanceTo(pVec) - 0.25) continue;
+                        if (insideVec.distanceTo(pVec) >= curDist - 0.5) continue;
+
+                        double cost = outVec.distanceTo(selfPos) + insideVec.distanceTo(pVec) * 1.4;
+                        if (cost < bestCost) {
+                            bestCost = cost;
+                            best = pos;
                         }
                     }
                 }
@@ -94,15 +110,16 @@ public final class XysPathfinder {
 
     public static BlockPos findWeakBarrierOnWay(XysDwellerEntity v, PlayerEntity player, double maxRange) {
         World w = v.getWorld();
-        Vec3d start = v.getPos().add(0, 0.8, 0);
-        Vec3d diff = player.getPos().add(0, 0.8, 0).subtract(start);
+        Vec3d start = v.getPos().add(0, 0.7, 0);
+        Vec3d diff = player.getPos().add(0, 0.7, 0).subtract(start);
         double len = diff.length();
         if (len < 0.5) return null;
         Vec3d dir = diff.normalize();
         double limit = Math.min(len, maxRange);
         BlockPos best = null;
         double bestDist = Double.MAX_VALUE;
-        for (double t = 0.6; t <= limit; t += 0.5) {
+
+        for (double t = 0.5; t <= limit; t += 0.5) {
             BlockPos bp = BlockPos.ofFloored(start.add(dir.multiply(t)));
             for (BlockPos check : new BlockPos[]{bp, bp.up(), bp.down()}) {
                 if (isWeakBarrier(w.getBlockState(check))) {
@@ -117,26 +134,21 @@ public final class XysPathfinder {
         return best;
     }
 
-    public static List<BlockPos> planBreachCorridor(XysDwellerEntity v, PlayerEntity player) {
+    public static List<BlockPos> planUnstuckBreak(XysDwellerEntity v, PlayerEntity player) {
         World w = v.getWorld();
-        Vec3d start = v.getPos().add(0, 0.6, 0);
-        Vec3d diff = player.getPos().add(0, 0.6, 0).subtract(start);
-        double totalDist = diff.length();
-        List<BlockPos> corridor = new ArrayList<>();
-        if (totalDist < 0.8) return corridor;
-        Vec3d dir = diff.normalize();
-        double scanDist = Math.min(totalDist, 12.0);
-        for (double t = 0.7; t <= scanDist; t += 0.55) {
-            BlockPos base = BlockPos.ofFloored(start.add(dir.multiply(t)));
-            for (BlockPos candidate : new BlockPos[]{base, base.up()}) {
-                if (corridor.contains(candidate)) continue;
-                BlockState st = w.getBlockState(candidate);
-                if (st.isAir() || isIgnorableFoliage(st)) continue;
-                if (isUnbreakable(w, candidate, st)) return corridor;
-                corridor.add(candidate);
-                if (corridor.size() >= 10) return corridor;
-            }
+        List<BlockPos> targets = new ArrayList<>();
+        Vec3d look = new Vec3d(player.getX() - v.getX(), 0, player.getZ() - v.getZ());
+        if (look.lengthSquared() < 0.01) look = Vec3d.fromPolar(0, v.getYaw());
+        look = look.normalize();
+
+        BlockPos frontFeet = BlockPos.ofFloored(v.getX() + look.x * 1.1, v.getY() + 0.2, v.getZ() + look.z * 1.1);
+        for (BlockPos bp : new BlockPos[]{frontFeet, frontFeet.up(), v.getBlockPos().up(), v.getBlockPos().up(2)}) {
+            if (targets.contains(bp)) continue;
+            BlockState st = w.getBlockState(bp);
+            if (st.isAir() || isIgnorableFoliage(st)) continue;
+            if (!isUnbreakable(w, bp, st)) targets.add(bp);
+            if (targets.size() >= 3) break;
         }
-        return corridor;
+        return targets;
     }
 }
