@@ -29,6 +29,9 @@ import net.minecraft.world.World;
 import software.bernie.geckolib.animatable.GeoEntity;
 import software.bernie.geckolib.animatable.instance.AnimatableInstanceCache;
 import software.bernie.geckolib.animation.AnimatableManager;
+import software.bernie.geckolib.animation.AnimationController;
+import software.bernie.geckolib.animation.PlayState;
+import software.bernie.geckolib.animation.RawAnimation;
 import software.bernie.geckolib.util.GeckoLibUtil;
 import java.util.EnumSet;
 import java.util.Objects;
@@ -362,6 +365,19 @@ public class XysDwellerEntity extends HostileEntity implements GeoEntity {
     public void log(String msg) { if (Xysdweller.LOGGING_ENABLED) Xysdweller.LOGGER.info("[XysDweller] " + msg); }
     @Override public void writeCustomDataToNbt(NbtCompound nbt) { super.writeCustomDataToNbt(nbt); nbt.putFloat("XysHunger", this.hunger); nbt.putString("XysState", this.currentState.name()); }
     @Override public void readCustomDataFromNbt(NbtCompound nbt) { super.readCustomDataFromNbt(nbt); if (nbt.contains("XysHunger")) this.hunger = nbt.getFloat("XysHunger"); }
-    @Override public void registerControllers(AnimatableManager.ControllerRegistrar controllers) {}
+    @Override public void registerControllers(AnimatableManager.ControllerRegistrar controllers) {
+        controllers.add(new AnimationController<>(this, "main_controller", 4, state -> {
+            if (this.isCrawling()) {
+                state.setControllerSpeed(state.isMoving() ? 1.15f : 0.65f);
+                return state.setAndContinue(RawAnimation.begin().thenLoop("crawl"));
+            }
+            if (state.isMoving()) {
+                boolean fast = this.currentState == State.CHASE || this.currentState == State.FLEE || this.currentState == State.ASSASSINATE;
+                state.setControllerSpeed(fast ? 1.35f : 1.0f);
+                return state.setAndContinue(RawAnimation.begin().thenLoop("walk"));
+            }
+            return PlayState.STOP;
+        }));
+    }
     @Override public AnimatableInstanceCache getAnimatableInstanceCache() { return this.cache; }
 }

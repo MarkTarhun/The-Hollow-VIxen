@@ -22,7 +22,7 @@ public class XysDwellerModel extends GeoModel<XysDwellerEntity> {
 
     @Override
     public Identifier getAnimationResource(XysDwellerEntity animatable) {
-        return null;
+        return Identifier.of(Xysdweller.MOD_ID, "animations/xysdweller.animation.json");
     }
 
     @Override
