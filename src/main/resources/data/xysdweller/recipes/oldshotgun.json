@@ -1,0 +1,20 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "I  ",
+    "PIn",
+    " Ss"
+  ],
+  "key": {
+    "I": "minecraft:iron_ingot",
+    "P": "minecraft:oak_planks",
+    "n": "minecraft:iron_nugget",
+    "S": "minecraft:stick",
+    "s": "minecraft:iron_shovel"
+  },
+  "result": {
+    "id": "xysdweller:oldshotgun",
+    "count": 1
+  }
+}

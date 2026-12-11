@@ -1,0 +1,21 @@
+{
+  "shotgun_shot": { "sounds": ["xysdweller:159710_anthonychan0_mossberg-500a-1-shot-and-pump"] },
+  "whine": { "sounds": ["xysdweller:165913_puniho_fergus-whining"] },
+  "flesh_tear": { "sounds": ["xysdweller:241822_dereklieu_tearing-flesh"] },
+  "heartbeat": { "sounds": ["xysdweller:276578_mickboere_heavy-heartbeat"] },
+  "spooky_fox": { "sounds": ["xysdweller:34980_gezortenplotz_spooky_fox"] },
+  "leaves_rustle": { "sounds": ["xysdweller:350699_gigipiet_tree_palm_leaves_rustling_softly"] },
+  "fox_bark": { "sounds": ["xysdweller:370764_kab707_fox-bark"] },
+  "fox_screech": { "sounds": ["xysdweller:537587_craigsays_red-fox-screeching"] },
+  "dog_whine": { "sounds": ["xysdweller:588313_wolfowi_dogs-whining-owi"] },
+  "industrial_drone": { "sounds": ["xysdweller:730868_looplicator_132-bpm-industrial-drone-loop-165-wav"] },
+  "spawn_ambience": { "sounds": ["xysdweller:806086_bigheinze_darkambiencepad1"] },
+  "tense_ambience": { "sounds": ["xysdweller:835070_looplicator_105-bpm-industrial-ambient-loop-15652-wav"] },
+  "teeth_chatter": { "sounds": ["xysdweller:841350_qubodup_dog-teeth-clattering-clicking"] },
+  "whoosh": { "sounds": ["xysdweller:860865_cat-fox_alex_woosh-acid-house-smoker-woosh-sign-breath-layer"] },
+  "post_kill": { "sounds": ["xysdweller:869579_bassimat_computer-monitor-power-supply-converter-electromagnetic-field-recording"] },
+  "low_drone": { "sounds": ["xysdweller:871189_kkenny101_textured-low-drone-loop"] },
+  "no_no_no": {
+    "sounds": ["xysdweller:no_no_no"]
+  }
+}

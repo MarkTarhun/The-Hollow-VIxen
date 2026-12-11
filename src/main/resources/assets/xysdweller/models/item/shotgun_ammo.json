@@ -1,0 +1,20 @@
+{
+	"type": "minecraft:crafting_shaped",
+	"category": "misc",
+	"pattern": [
+		"PIR",
+		"PgP",
+		"GGG"
+	],
+	"key": {
+		"P": "minecraft:paper",
+		"I": "minecraft:iron_ingot",
+		"R": "minecraft:redstone",
+		"g": "minecraft:gunpowder",
+		"G": "minecraft:gold_ingot"
+	},
+	"result": {
+		"id": "xysdweller:shotgun_ammo",
+		"count": 8
+	}
+}
